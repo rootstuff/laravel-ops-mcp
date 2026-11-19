@@ -29,7 +29,7 @@ it('reports a Debian-family box with security upgrades pending', function () {
         ->and($report['pending_upgrades']['notable'][0])->toBe(['package' => 'nginx', 'installed' => '1.24.0-2ubuntu7.1', 'candidate' => '1.24.0-2ubuntu7.5', 'security' => true])
         ->and($report['pending_upgrades']['notable'][2]['security'])->toBeFalse()
         ->and($report['reboot_required'])->toBe(['required' => false, 'packages' => []])
-        ->and($report['package_index'])->toMatchArray(['age_hours' => 3, 'read_from' => '/var/lib/apt/periodic/update-success-stamp'])
+        ->and($report['package_index'])->toMatchArray(['age_hours' => 3.0, 'read_from' => '/var/lib/apt/periodic/update-success-stamp'])
         ->and($report['unattended_upgrades'])->toBe(['update_package_lists' => true, 'unattended_upgrade' => true])
         ->and($report['public_listeners'])->toBe([
             ['address' => '::', 'port' => 80, 'app_process' => null],
@@ -54,7 +54,7 @@ it('puts a stale package index in the attention list even with nothing pending',
     $report = Security::collect($fs, $runner, $this->logDir.'/no-proc');
 
     expect($report['pending_upgrades'])->toBe(['total' => 0, 'security' => 0, 'notable' => []])
-        ->and($report['package_index']['age_hours'])->toBe(393 * 24)
+        ->and($report['package_index']['age_hours'])->toBe(9432.0)
         ->and($report['attention'])->toBe(['The package index is 9432 hours old, so pending upgrades are understated']);
 });
 
@@ -66,7 +66,7 @@ it('falls back to another stamp when the periodic one is missing, and says which
 
     $index = Security::collect($fs, $runner, $this->logDir.'/no-proc')['package_index'];
 
-    expect($index)->toMatchArray(['age_hours' => 50, 'read_from' => '/var/cache/apt/pkgcache.bin']);
+    expect($index)->toMatchArray(['age_hours' => 50.0, 'read_from' => '/var/cache/apt/pkgcache.bin']);
 });
 
 it('reports an owed reboot and the packages asking for it', function () {
@@ -92,6 +92,7 @@ it('returns nulls, not an error, on a box without apt', function () {
         ->and($report['kernel'])->toBeNull()
         ->and($report['versions'])->toBe(['nginx' => null, 'php' => PHP_VERSION, 'openssl' => null, 'openssh' => null, 'redis' => null, 'mysql' => null, 'node' => null])
         ->and($report['packages'])->toBeNull()
+        ->and($report['held_packages'])->toBeNull()
         ->and($report['nginx'])->toBe(['package' => null, 'http2' => null])
         ->and($report['pending_upgrades'])->toBeNull()
         ->and($report['reboot_required'])->toBe(['required' => false, 'packages' => []])
@@ -124,6 +125,46 @@ it('lets a later apt.conf.d file switch unattended upgrades off', function () {
 
     expect(Security::collect($fs, $runner, $this->logDir.'/no-proc')['unattended_upgrades'])
         ->toBe(['update_package_lists' => true, 'unattended_upgrade' => false]);
+});
+
+it('reports the index age to a tenth of an hour, so 47.6 is not read as 47', function () {
+    ['fs' => $fs, 'runner' => $runner] = fakeBox($this->logDir);
+    touch($fs.'/var/lib/apt/periodic/update-success-stamp', time() - (int) (12.7 * 3600));
+
+    $report = Security::collect($fs, $runner, $this->logDir.'/no-proc');
+
+    expect($report['package_index']['age_hours'])->toBe(12.7)
+        ->and($report['attention'])->toBe(['3 security upgrades are pending']);
+
+    touch($fs.'/var/lib/apt/periodic/update-success-stamp', time() - (int) (48.3 * 3600));
+
+    expect(Security::collect($fs, $runner, $this->logDir.'/no-proc')['attention'])->toContain('The package index is 48.3 hours old, so pending upgrades are understated');
+});
+
+it('lists a held package as installed and says apt will not upgrade it', function () {
+    $php = 'php'.PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;
+    ['fs' => $fs, 'runner' => $runner] = fakeBox($this->logDir, ['dpkg-query' => [false, "hi \tnginx\t1.28.0-1+ubuntu24.04.1+deb.sury.org+1\nii \t{$php}-fpm\t8.3.6-0ubuntu0.24.04.2\nun \tnodejs\t\n", "dpkg-query: no packages found matching nginx-core\n"]]);
+
+    $report = Security::collect($fs, $runner, $this->logDir.'/no-proc');
+
+    expect($report['packages'])->toHaveKey('nginx', '1.28.0-1+ubuntu24.04.1+deb.sury.org+1')
+        ->and($report['held_packages'])->toBe(['nginx'])
+        ->and($report['attention'])->toContain('nginx is on hold, so apt will not upgrade it');
+});
+
+it('puts a data store listening beyond loopback in the attention list', function () {
+    ['fs' => $fs, 'runner' => $runner] = fakeBox($this->logDir);
+    ['proc' => $proc, 'root' => $root] = fakeProc($this->logDir);
+
+    // Redis on 0.0.0.0 and [::], memcached on a private address, MySQL on loopback only, nginx on 443.
+    file_put_contents($proc.'/net/tcp', "   2: 00000000:18EB 00000000:0000 0A 00000000:00000000 00:00000000 00000000   112        0 900 1 0000000000000000 100 0 0 10 0\n   3: 0500000A:2BCB 00000000:0000 0A 00000000:00000000 00:00000000 00000000   113        0 901 1 0000000000000000 100 0 0 10 0\n   4: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   114        0 902 1 0000000000000000 100 0 0 10 0\n   5: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 903 1 0000000000000000 100 0 0 10 0\n", FILE_APPEND);
+    file_put_contents($proc.'/net/tcp6', "   0: 00000000000000000000000000000000:18EB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000   112        0 904 1 0000000000000000 100 0 0 10 0\n", FILE_APPEND);
+
+    $attention = Security::collect($fs, $runner, $proc, $root)['attention'];
+
+    expect($attention)->toContain("Redis's port 6379 listens on 0.0.0.0 and ::, not only loopback: check that a firewall keeps it private")
+        ->toContain("memcached's port 11211 listens on 10.0.0.5, not only loopback: check that a firewall keeps it private")
+        ->and(implode(' ', $attention))->not->toContain('MySQL')->not->toContain('443');
 });
 
 it('decodes /proc/net/tcp addresses', function (string $hex, ?string $address) {

@@ -33,6 +33,9 @@ final class Security
 
     private const MAX_NOTABLE = 40;
 
+    /** Ports of data stores that are rarely meant to be reachable from outside the box. */
+    private const DATA_PORTS = [3306 => 'MySQL', 5432 => 'PostgreSQL', 6379 => 'Redis', 9200 => 'Elasticsearch', 11211 => 'memcached', 27017 => 'MongoDB'];
+
     /**
      * @param  string|null  $fsRoot  Prefix for every file read (tests point this at a fake tree).
      * @param  (callable(list<string>, int): array{ok: bool, output: string, error: string})|null  $runner  Runs a command (tests replace it).
@@ -62,6 +65,7 @@ final class Security
         $rebootRequired = file_exists($fs.'/var/run/reboot-required');
         $http2 = self::nginxHttp2Sites($fs);
         $listeners = self::publicListeners($proc, $appRoot);
+        $installed = self::installedPackages($run);
 
         $advisories = [];
 
@@ -85,6 +89,14 @@ final class Security
 
         if ($index !== null && $index['age_hours'] > self::STALE_INDEX_HOURS) {
             $attention[] = "The package index is {$index['age_hours']} hours old, so pending upgrades are understated";
+        }
+
+        foreach ($installed['held'] ?? [] as $package) {
+            $attention[] = "{$package} is on hold, so apt will not upgrade it";
+        }
+
+        foreach (self::exposedDataPorts($listeners ?? []) as $line) {
+            $attention[] = $line;
         }
 
         if ($upgrades === null) {
@@ -115,7 +127,8 @@ final class Security
             'os' => self::osRelease($fs),
             'kernel' => trim($run(['uname', '-r'], 5)['output']) ?: null,
             'versions' => $versions,
-            'packages' => self::installedPackages($run),
+            'packages' => $installed['packages'] ?? null,
+            'held_packages' => $installed['held'] ?? null,
             'nginx' => [
                 'package' => $policy,
                 'http2' => $http2,
@@ -214,9 +227,11 @@ final class Security
      * The package string of each installed package behind `versions`, so a
      * distribution build that backports a fix under an older upstream
      * number (Ubuntu's nginx 1.24.0-2ubuntuN) can be told from a build
-     * that lacks it.
+     * that lacks it. A package on hold is installed too (dpkg prints it as
+     * `hi`, not `ii`) and is listed under `held`: apt will not upgrade it,
+     * security fixes included.
      *
-     * @return array<string, string>|null
+     * @return array{packages: array<string, string>, held: list<string>}|null
      */
     private static function installedPackages(callable $run): ?array
     {
@@ -226,12 +241,18 @@ final class Security
         // dpkg-query exits 1 when any name is unknown and still prints the rest.
         $ran = $run(['dpkg-query', '-W', '-f', '${db:Status-Abbrev}\t${Package}\t${Version}\n', ...$names], 10);
         $packages = [];
+        $held = [];
 
         foreach (preg_split('/\R/', $ran['output'], -1, PREG_SPLIT_NO_EMPTY) ?: [] as $line) {
             $cols = explode("\t", $line);
 
-            if (count($cols) === 3 && str_starts_with($cols[0], 'ii') && trim($cols[2]) !== '') {
+            // Status-Abbrev is the wanted state then the actual one: "ii" installed, "hi" installed and on hold.
+            if (count($cols) === 3 && ($cols[0][1] ?? '') === 'i' && trim($cols[2]) !== '') {
                 $packages[$cols[1]] = trim($cols[2]);
+
+                if ($cols[0][0] === 'h') {
+                    $held[] = $cols[1];
+                }
             }
         }
 
@@ -240,8 +261,9 @@ final class Security
         }
 
         ksort($packages);
+        sort($held);
 
-        return $packages;
+        return ['packages' => $packages, 'held' => $held];
     }
 
     /**
@@ -284,7 +306,7 @@ final class Security
     /**
      * When apt last refreshed its index, from the first stamp that exists.
      *
-     * @return array{updated_at: string, age_hours: int, read_from: string}|null
+     * @return array{updated_at: string, age_hours: float, read_from: string}|null
      */
     private static function aptIndexAge(string $fs): ?array
     {
@@ -294,7 +316,7 @@ final class Security
             if ($mtime) {
                 return [
                     'updated_at' => date(DATE_ATOM, $mtime),
-                    'age_hours' => max(0, (int) floor((time() - $mtime) / 3600)),
+                    'age_hours' => round(max(0, time() - $mtime) / 3600, 1),
                     'read_from' => $path,
                 ];
             }
@@ -430,6 +452,33 @@ final class Security
         usort($listeners, fn (array $a, array $b) => [$a['port'], $a['address']] <=> [$b['port'], $b['address']]);
 
         return $listeners;
+    }
+
+    /**
+     * One line per data store listening beyond loopback. Whether a firewall
+     * stands in front is not visible from inside the box, so the line says
+     * what to check, not that the port is reachable.
+     *
+     * @param  list<array{address: string, port: int, app_process: ?string}>  $listeners
+     * @return list<string>
+     */
+    private static function exposedDataPorts(array $listeners): array
+    {
+        $byPort = [];
+
+        foreach ($listeners as $listener) {
+            if (isset(self::DATA_PORTS[$listener['port']])) {
+                $byPort[$listener['port']][] = $listener['address'];
+            }
+        }
+
+        $lines = [];
+
+        foreach ($byPort as $port => $addresses) {
+            $lines[] = self::DATA_PORTS[$port]."'s port {$port} listens on ".implode(' and ', $addresses).', not only loopback: check that a firewall keeps it private';
+        }
+
+        return $lines;
     }
 
     /**
