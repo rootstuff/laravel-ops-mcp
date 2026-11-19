@@ -97,4 +97,36 @@ return [
         'ttl_days' => 7,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Security
+    |--------------------------------------------------------------------------
+    |
+    | The security tool reports the versions the box runs, pending upgrades
+    | and public listeners. That is reconnaissance if a token leaks, so this
+    | one tool can be switched off without touching the others.
+    |
+    | No advisories are built in: a list shipped in a package is stale by
+    | its next release. Pin your own here if you want `attention` to name
+    | them. `fixed` maps a release branch (major.minor) to the first fixed
+    | version on it; a version on a branch older than every listed one is
+    | reported as affected, one on any other unlisted branch is not. The
+    | comparison is against upstream numbers, so a distribution build that
+    | backports the fix still reads as below it. `software` is one of
+    | nginx, php, openssl, openssh, redis, mysql, node.
+    |
+    */
+
+    'security' => [
+        'enabled' => (bool) env('OPS_MCP_SECURITY', true),
+        'advisories' => [
+            // [
+            //     'id' => 'CVE-2026-0000',
+            //     'software' => 'nginx',
+            //     'fixed' => ['1.30' => '1.30.7', '1.31' => '1.31.9'],
+            //     'summary' => 'optional', 'published' => '2026-11-18', 'workaround' => 'optional', 'url' => 'optional',
+            // ],
+        ],
+    ],
+
 ];

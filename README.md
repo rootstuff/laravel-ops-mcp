@@ -10,7 +10,7 @@ answer comes from the app itself.
 
 ## What it exposes
 
-Eight tools, every one read-only, nothing that takes a path or a command:
+Nine tools, every one read-only, nothing that takes a path or a command:
 
 | Tool | Answers |
 |---|---|
@@ -22,6 +22,7 @@ Eight tools, every one read-only, nothing that takes a path or a command:
 | `failed_jobs` | Failed jobs over a window grouped by queue, job class and the normalised exception line, most frequent first, plus the newest ten with ids for `queue:retry`. |
 | `queue_status` | Pending, delayed and reserved jobs per queue with the age of the oldest. With Horizon: every master and supervisor, processes per queue, and the declared queues no process is on. |
 | `scheduler` | Every scheduled task with its expression, next due time and last run, and whether `schedule:run` has ticked recently. |
+| `security` | What the box runs and what it is behind on, for "are we exposed to today's CVE?": OS and kernel; nginx, PHP, OpenSSL, OpenSSH, Redis, MySQL and Node versions with their installed package strings; the nginx package's installed and candidate versions and the archive the candidate comes from; pending upgrades with the `-security` ones counted and the notable packages named; whether a reboot is owed and by which packages; when apt last refreshed its index; whether unattended upgrades are on; which nginx site files enable HTTP/2; the TCP sockets listening on a non-loopback address. `attention` at the top lists what needs doing. Facts, not verdicts (see Safety). |
 
 Laravel keeps no record of past scheduled runs, so the package listens to the
 scheduler's own events and keeps the last run of each task in your cache,
@@ -92,6 +93,28 @@ Everything reads through the application. If the app is down, this server
 is down with it. It answers for 500s, stuck queues, a cron that stopped and
 a full disk, not for a dead host.
 
+The `security` tool reads apt's cached data, so its package fields are
+Debian and Ubuntu only and come back null anywhere else. It runs without
+root and changes nothing, which also means it never runs `apt update`: it
+reports the age of the package index instead, and an index more than 48
+hours old goes in `attention`, because a box whose `apt update` stopped
+running shows nothing pending and is the furthest behind. HTTP/2 detection
+reads the site files the app user can read (`nginx -T` needs root), so an
+`http2` set in `nginx.conf` or in an unreadable file isn't seen. Public
+listeners come from `/proc/net/tcp` and cover the whole host, and a
+firewall in front of the box isn't visible from inside it.
+
+It reports facts and leaves the verdict to whoever is reading the advisory.
+There's no built-in CVE list, because one shipped in a package is stale by
+the next release and would tell you you're fine when you aren't. A
+distribution build can carry a backported fix under an older upstream
+number (Ubuntu's nginx `1.24.0-2ubuntuN`), which is why the package string
+sits beside each version. If you want `attention` to name specific
+advisories, pin your own in `ops-mcp.security.advisories`.
+
+Versions and open ports are reconnaissance if a token leaks. Set
+`OPS_MCP_SECURITY=false` to switch this one tool off and keep the rest.
+
 ## Configuration
 
 ```bash
@@ -100,8 +123,9 @@ php artisan vendor:publish --tag=ops-mcp-config
 
 `config/ops-mcp.php` covers the endpoint path, the token, the allow-list,
 the rate limit, the log channel for the call log, extra log files by name,
-which queue connection and queue names to report, and whether to record
-scheduler runs.
+which queue connection and queue names to report, whether to record
+scheduler runs, whether the `security` tool is on, and any advisories you
+pin for it.
 
 ## Requirements
 
