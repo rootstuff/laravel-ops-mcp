@@ -1,12 +1,40 @@
 # laravel-ops-mcp
 
-A read-only MCP server inside your Laravel app, so your agent can read the
-logs, the queues, the failed jobs, the scheduler and the box without anyone
-opening SSH.
+Ask your agent why production is throwing 500s, and let it go read the logs.
 
-Install it, set a token, and ask Claude Code (or any MCP client) "why did the
-nightly import not run?" or "what's in the log from the last deploy?" The
-answer comes from the app itself.
+This is a read-only MCP server that lives inside your Laravel app. Claude
+Code, Cursor or any other MCP client can read your logs, queues, failed
+jobs, scheduler and the state of the box. Nobody opens SSH. It runs wherever
+your app runs, whether that's Forge, a VPS or your own hardware.
+
+```bash
+composer require rootstuff/laravel-ops-mcp
+claude mcp add laravel-ops -- php artisan mcp:start ops
+```
+
+Then ask it something: "why did the nightly import not run?", "what's in the
+log since the last deploy?", "is this box behind on security updates?"
+
+## What an answer looks like
+
+This is a real check of one of my servers, shortened, with the versions and
+names taken out. The question was "check the server".
+
+> The server is healthy and patched. One thing needs doing: security upgrades
+> are waiting in apt.
+>
+> - PHP and nginx are current. The box was rebooted 14 hours ago and no
+>   reboot is owed.
+> - Debug is off, config and routes are cached, the database and cache
+>   answer, storage is writable.
+> - Every long-running process runs from the current release. None is stale.
+> - No errors in the logs for two days and no failed jobs in 30.
+>
+> Needs attention: 14 security upgrades are pending, and two packages are on
+> hold, so apt won't upgrade them without you.
+
+That same check is why the tool now names each pending security package. It
+used to give the count and leave you to open a shell to see what they were.
 
 ## What it exposes
 
@@ -22,7 +50,7 @@ Nine tools, every one read-only, nothing that takes a path or a command:
 | `failed_jobs` | Failed jobs over a window grouped by queue, job class and the normalised exception line, most frequent first, plus the newest ten with ids for `queue:retry`. |
 | `queue_status` | Pending, delayed and reserved jobs per queue with the age of the oldest. With Horizon: every master and supervisor, processes per queue, and the declared queues no process is on. |
 | `scheduler` | Every scheduled task with its expression, next due time and last run, and whether `schedule:run` has ticked recently. |
-| `security` | What the box runs and what it is behind on, for "are we exposed to today's CVE?": OS and kernel; nginx, PHP, OpenSSL, OpenSSH, Redis, MySQL and Node versions with their installed package strings and which are on hold; the nginx package's installed and candidate versions and the archive the candidate comes from; pending upgrades with the `-security` ones counted and the notable packages named; whether a reboot is owed and by which packages; when apt last refreshed its index; whether unattended upgrades are on; which nginx site files enable HTTP/2; the TCP sockets listening on a non-loopback address. `attention` at the top lists what needs doing, a held package and a data store (Redis, MySQL, memcached and the like) listening beyond loopback included. Facts, not verdicts (see Safety). |
+| `security` | What the box runs and what it is behind on, for "are we exposed to today's CVE?": OS and kernel; nginx, PHP, OpenSSL, OpenSSH, Redis, MySQL and Node versions with their installed package strings and which are on hold; the nginx package's installed and candidate versions and the archive the candidate comes from; pending upgrades with every `-security` one named and the other notable packages listed; whether a reboot is owed and by which packages; when apt last refreshed its index; whether unattended upgrades are on; which nginx site files enable HTTP/2; the TCP sockets listening on a non-loopback address. `attention` at the top lists what needs doing, a held package and a data store (Redis, MySQL, memcached and the like) listening beyond loopback included. Facts, not verdicts (see Safety). |
 
 Laravel keeps no record of past scheduled runs, so the package listens to the
 scheduler's own events and keeps the last run of each task in your cache,
@@ -72,6 +100,35 @@ Then connect:
 claude mcp add --transport http laravel-ops https://your-app.example/mcp/ops \
   --header "Authorization: Bearer <the generated token>"
 ```
+
+### Other clients
+
+Cursor and most other clients take the same two setups as JSON. Local:
+
+```json
+{
+  "mcpServers": {
+    "laravel-ops": { "command": "php", "args": ["artisan", "mcp:start", "ops"] }
+  }
+}
+```
+
+Remote:
+
+```json
+{
+  "mcpServers": {
+    "laravel-ops": {
+      "url": "https://your-app.example/mcp/ops",
+      "headers": { "Authorization": "Bearer <the generated token>" }
+    }
+  }
+}
+```
+
+The file's name and place differ by client (Cursor reads `.cursor/mcp.json`),
+so check your client's docs for where it goes. A client that can only sign
+in with OAuth can't use the remote endpoint, which takes a bearer token.
 
 ## Safety
 

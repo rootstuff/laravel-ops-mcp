@@ -33,6 +33,12 @@ final class Security
 
     private const MAX_NOTABLE = 40;
 
+    /** Security upgrades are named in full up to this many; the count is always exact. */
+    private const MAX_SECURITY_NAMED = 60;
+
+    /** How many of them the one-line attention entry names before saying "and N more". */
+    private const ATTENTION_NAMES = 8;
+
     /** Ports of data stores that are rarely meant to be reachable from outside the box. */
     private const DATA_PORTS = [3306 => 'MySQL', 5432 => 'PostgreSQL', 6379 => 'Redis', 9200 => 'Elasticsearch', 11211 => 'memcached', 27017 => 'MongoDB'];
 
@@ -84,7 +90,7 @@ final class Security
         }
 
         if (($upgrades['security'] ?? 0) > 0) {
-            $attention[] = "{$upgrades['security']} security upgrades are pending";
+            $attention[] = self::securityLine($upgrades['security'], array_column($upgrades['security_packages'], 'package'));
         }
 
         if ($index !== null && $index['age_hours'] > self::STALE_INDEX_HOURS) {
@@ -271,7 +277,12 @@ final class Security
      * no root). stderr carries apt's "does not have a stable CLI" warning
      * and is ignored.
      *
-     * @return array{total: int, security: int, notable: list<array{package: string, installed: ?string, candidate: ?string, security: bool}>}|null
+     * `security_packages` names every upgrade that comes from a -security
+     * pocket, so the reader can judge them without opening a shell.
+     * `notable` is the watched packages (web server, PHP, TLS, data stores,
+     * kernel) whether or not the upgrade is a security one.
+     *
+     * @return array{total: int, security: int, security_packages: list<array{package: string, installed: ?string, candidate: ?string}>, notable: list<array{package: string, installed: ?string, candidate: ?string, security: bool}>}|null
      */
     private static function pendingUpgrades(callable $run): ?array
     {
@@ -283,6 +294,7 @@ final class Security
 
         $total = 0;
         $security = 0;
+        $securityPackages = [];
         $notable = [];
 
         foreach (preg_split('/\R/', $ran['output'], -1, PREG_SPLIT_NO_EMPTY) ?: [] as $line) {
@@ -295,12 +307,36 @@ final class Security
             $total++;
             $security += $isSecurity ? 1 : 0;
 
+            if ($isSecurity && count($securityPackages) < self::MAX_SECURITY_NAMED) {
+                $securityPackages[] = ['package' => $m[1], 'installed' => $m[4], 'candidate' => $m[3]];
+            }
+
             if (preg_match(self::WATCHED_PACKAGES, $m[1]) === 1 && count($notable) < self::MAX_NOTABLE) {
                 $notable[] = ['package' => $m[1], 'installed' => $m[4], 'candidate' => $m[3], 'security' => $isSecurity];
             }
         }
 
-        return ['total' => $total, 'security' => $security, 'notable' => $notable];
+        return ['total' => $total, 'security' => $security, 'security_packages' => $securityPackages, 'notable' => $notable];
+    }
+
+    /**
+     * "3 security upgrades are pending: libexpat1, rsync, zip", naming the
+     * first few and counting the rest.
+     *
+     * @param  list<string>  $packages
+     */
+    private static function securityLine(int $count, array $packages): string
+    {
+        $noun = $count === 1 ? 'security upgrade is' : 'security upgrades are';
+        $named = array_slice($packages, 0, self::ATTENTION_NAMES);
+
+        if ($named === []) {
+            return "{$count} {$noun} pending";
+        }
+
+        $more = $count - count($named);
+
+        return "{$count} {$noun} pending: ".implode(', ', $named).($more > 0 ? " and {$more} more" : '');
     }
 
     /**

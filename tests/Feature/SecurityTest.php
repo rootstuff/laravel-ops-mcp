@@ -17,7 +17,7 @@ it('reports a Debian-family box with security upgrades pending', function () {
 
     $report = Security::collect($fs, $runner, $proc, $root);
 
-    expect($report['attention'])->toBe(['3 security upgrades are pending'])
+    expect($report['attention'])->toBe(['3 security upgrades are pending: nginx, libssl3t64, tzdata'])
         ->and($report['os'])->toBe(['name' => 'Ubuntu 24.04.3 LTS', 'codename' => 'noble'])
         ->and($report['kernel'])->toBe('6.8.0-48-generic')
         ->and($report['versions'])->toBe(['nginx' => '1.24.0', 'php' => PHP_VERSION, 'openssl' => '3.0.13', 'openssh' => '9.6p1', 'redis' => '7.0.15', 'mysql' => '8.0.40', 'node' => '22.11.0'])
@@ -28,6 +28,11 @@ it('reports a Debian-family box with security upgrades pending', function () {
         ->and(array_column($report['pending_upgrades']['notable'], 'package'))->toBe(['nginx', 'libssl3t64', 'openssh-server'])
         ->and($report['pending_upgrades']['notable'][0])->toBe(['package' => 'nginx', 'installed' => '1.24.0-2ubuntu7.1', 'candidate' => '1.24.0-2ubuntu7.5', 'security' => true])
         ->and($report['pending_upgrades']['notable'][2]['security'])->toBeFalse()
+        ->and($report['pending_upgrades']['security_packages'])->toBe([
+            ['package' => 'nginx', 'installed' => '1.24.0-2ubuntu7.1', 'candidate' => '1.24.0-2ubuntu7.5'],
+            ['package' => 'libssl3t64', 'installed' => '3.0.13-0ubuntu3.4', 'candidate' => '3.0.13-0ubuntu3.6'],
+            ['package' => 'tzdata', 'installed' => $report['pending_upgrades']['security_packages'][2]['installed'], 'candidate' => $report['pending_upgrades']['security_packages'][2]['candidate']],
+        ])
         ->and($report['reboot_required'])->toBe(['required' => false, 'packages' => []])
         ->and($report['package_index'])->toMatchArray(['age_hours' => 3.0, 'read_from' => '/var/lib/apt/periodic/update-success-stamp'])
         ->and($report['unattended_upgrades'])->toBe(['update_package_lists' => true, 'unattended_upgrade' => true])
@@ -53,7 +58,7 @@ it('puts a stale package index in the attention list even with nothing pending',
 
     $report = Security::collect($fs, $runner, $this->logDir.'/no-proc');
 
-    expect($report['pending_upgrades'])->toBe(['total' => 0, 'security' => 0, 'notable' => []])
+    expect($report['pending_upgrades'])->toBe(['total' => 0, 'security' => 0, 'security_packages' => [], 'notable' => []])
         ->and($report['package_index']['age_hours'])->toBe(9432.0)
         ->and($report['attention'])->toBe(['The package index is 9432 hours old, so pending upgrades are understated']);
 });
@@ -134,7 +139,7 @@ it('reports the index age to a tenth of an hour, so 47.6 is not read as 47', fun
     $report = Security::collect($fs, $runner, $this->logDir.'/no-proc');
 
     expect($report['package_index']['age_hours'])->toBe(12.7)
-        ->and($report['attention'])->toBe(['3 security upgrades are pending']);
+        ->and($report['attention'])->toBe(['3 security upgrades are pending: nginx, libssl3t64, tzdata']);
 
     touch($fs.'/var/lib/apt/periodic/update-success-stamp', time() - (int) (48.3 * 3600));
 
@@ -236,4 +241,33 @@ it('can be switched off without touching the other tools', function () {
     expect($call->json('error') !== null || $call->json('result.isError') === true)->toBeTrue();
 
     OpsServer::tool(SecurityTool::class)->assertHasErrors();
+});
+
+it('names the security upgrades when none of them is a watched package', function () {
+    // The case that prompted this: a box with 14 security upgrades pending
+    // answered with the count and two held Redis packages, neither of them
+    // a security one, so nobody could judge the 14 without opening a shell.
+    $lines = ['Listing...'];
+    $libraries = ['libexpat1', 'libexpat1-dev', 'libsasl2-2', 'libsasl2-modules', 'libsasl2-modules-db', 'libevent-2.1-7t64', 'libevent-core-2.1-7t64', 'rsync', 'zip', 'ca-certificates'];
+    foreach ($libraries as $package) {
+        $lines[] = "{$package}/noble-updates,noble-security 2.0-1ubuntu0.2 amd64 [upgradable from: 2.0-1ubuntu0.1]";
+    }
+    $lines[] = 'redis-server/noble 6:8.12.0-1rl1~noble1 amd64 [upgradable from: 6:8.10.3-1rl1~noble1]';
+    $lines[] = 'redis-tools/noble 6:8.12.0-1rl1~noble1 amd64 [upgradable from: 6:8.10.3-1rl1~noble1]';
+
+    ['fs' => $fs, 'runner' => $runner] = fakeBox($this->logDir, ['apt list --upgradable' => [true, implode("\n", $lines)."\n", '']]);
+
+    $report = Security::collect($fs, $runner);
+
+    expect($report['pending_upgrades']['total'])->toBe(12)
+        ->and($report['pending_upgrades']['security'])->toBe(10)
+        ->and(array_column($report['pending_upgrades']['security_packages'], 'package'))->toBe($libraries)
+        ->and(array_column($report['pending_upgrades']['notable'], 'package'))->toBe(['redis-server', 'redis-tools'])
+        ->and($report['attention'])->toContain('10 security upgrades are pending: libexpat1, libexpat1-dev, libsasl2-2, libsasl2-modules, libsasl2-modules-db, libevent-2.1-7t64, libevent-core-2.1-7t64, rsync and 2 more');
+});
+
+it('says one security upgrade is pending, not one upgrades', function () {
+    ['fs' => $fs, 'runner' => $runner] = fakeBox($this->logDir, ['apt list --upgradable' => [true, "Listing...\nrsyslog/noble-security 8.2312.0-3ubuntu9.5 amd64 [upgradable from: 8.2312.0-3ubuntu9.4]\n", '']]);
+
+    expect(Security::collect($fs, $runner)['attention'])->toContain('1 security upgrade is pending: rsyslog');
 });
