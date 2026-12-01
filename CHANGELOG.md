@@ -1,6 +1,16 @@
 # Changelog
 
-## 1.0.0
+## 1.1.0
+
+- New tool: `outside_view`. Asks Sentinel to request the app's public URL
+  once from each of its regions and reports the verdict, a summary and each
+  region's status, HTTP code and response time. It is the only tool that
+  calls out. It sends the URL and nothing else, only when called, never for
+  a local or private address, and needs no account.
+  `OPS_MCP_OUTSIDE_VIEW=false` switches it off and `OPS_MCP_OUTSIDE_URL`
+  names the public address when `APP_URL` is not it.
+
+## 1.0.0 (2026-12-01)
 
 - `security` names every pending security upgrade in `pending_upgrades.security_packages`
   (package, installed and candidate versions, up to 60), and the `attention`

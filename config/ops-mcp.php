@@ -129,4 +129,25 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Outside view
+    |--------------------------------------------------------------------------
+    |
+    | outside_view is the one tool that calls out. When it is called, it asks
+    | Sentinel (sentinel.rootstuff.io) to request this app's public URL once
+    | from each of its regions and reports what they saw. It sends that URL
+    | and nothing else, needs no account, and sends nothing for a local or
+    | private address. Switch it off here and no request ever leaves the box.
+    |
+    | `url` is the address to check when APP_URL is not the public one.
+    |
+    */
+
+    'outside' => [
+        'enabled' => (bool) env('OPS_MCP_OUTSIDE_VIEW', true),
+        'url' => env('OPS_MCP_OUTSIDE_URL'),
+        'endpoint' => env('OPS_MCP_OUTSIDE_ENDPOINT', 'https://sentinel.rootstuff.io/api/outside-check'),
+    ],
+
 ];

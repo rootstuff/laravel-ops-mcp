@@ -5,7 +5,8 @@ Ask your agent why production is throwing 500s, and let it go read the logs.
 This is a read-only MCP server that lives inside your Laravel app. Claude
 Code, Cursor or any other MCP client can read your logs, queues, failed
 jobs, scheduler and the state of the box. Nobody opens SSH. It runs wherever
-your app runs, whether that's Forge, a VPS or your own hardware.
+your app runs, whether that's Forge, a VPS or your own hardware. One tool
+looks the other way and asks how the app answers from outside the box.
 
 ```bash
 composer require rootstuff/laravel-ops-mcp
@@ -13,7 +14,8 @@ claude mcp add laravel-ops -- php artisan mcp:start ops
 ```
 
 Then ask it something: "why did the nightly import not run?", "what's in the
-log since the last deploy?", "is this box behind on security updates?"
+log since the last deploy?", "is this box behind on security updates?",
+"the logs look fine, so why can't customers load the site?"
 
 ## What an answer looks like
 
@@ -38,7 +40,7 @@ used to give the count and leave you to open a shell to see what they were.
 
 ## What it exposes
 
-Nine tools, every one read-only, nothing that takes a path or a command:
+Ten tools, every one read-only, nothing that takes a path or a command:
 
 | Tool | Answers |
 |---|---|
@@ -51,6 +53,7 @@ Nine tools, every one read-only, nothing that takes a path or a command:
 | `queue_status` | Pending, delayed and reserved jobs per queue with the age of the oldest. With Horizon: every master and supervisor, processes per queue, and the declared queues no process is on. |
 | `scheduler` | Every scheduled task with its expression, next due time and last run, and whether `schedule:run` has ticked recently. |
 | `security` | What the box runs and what it is behind on, for "are we exposed to today's CVE?": OS and kernel; nginx, PHP, OpenSSL, OpenSSH, Redis, MySQL and Node versions with their installed package strings and which are on hold; the nginx package's installed and candidate versions and the archive the candidate comes from; pending upgrades with every `-security` one named and the other notable packages listed; whether a reboot is owed and by which packages; when apt last refreshed its index; whether unattended upgrades are on; which nginx site files enable HTTP/2; the TCP sockets listening on a non-loopback address. `attention` at the top lists what needs doing, a held package and a data store (Redis, MySQL, memcached and the like) listening beyond loopback included. Facts, not verdicts (see Safety). |
+| `outside_view` | How the app looks from outside its own box, right now. Asks [Sentinel](https://sentinel.rootstuff.io) to request the app's public URL once from each of its regions and returns a verdict (up, down, partial, refused, unknown), a one-line summary, and each region's status, HTTP code and response time. Healthy logs with a down verdict point at DNS, the certificate, a firewall or the network. A 403 from every region is a bot rule answering. It takes no arguments and needs no account, and it only checks `APP_URL` (see Outside view). |
 
 Laravel keeps no record of past scheduled runs, so the package listens to the
 scheduler's own events and keeps the last run of each task in your cache,
@@ -172,6 +175,45 @@ advisories, pin your own in `ops-mcp.security.advisories`.
 Versions and open ports are reconnaissance if a token leaks. Set
 `OPS_MCP_SECURITY=false` to switch this one tool off and keep the rest.
 
+## Outside view
+
+Nine of the tools read from inside the app, and from inside, "it works" can
+mean "it works from here". An expired certificate, a DNS record pointing at
+the old box and a firewall rule all leave the logs clean. `outside_view` is
+the tenth tool and the only one that calls out.
+
+When an agent calls it, the package posts the app's URL to Sentinel, which
+requests that URL once from each of its monitoring regions and answers with
+what they saw. Here is exactly what that involves:
+
+- It sends the URL and nothing else. No token, no app name, no log lines.
+- It runs only when the tool is called. Installing the package, booting the
+  app and calling the other nine tools send nothing.
+- It takes no arguments, so it can't be pointed at someone else's site. It
+  checks `APP_URL`, or `OPS_MCP_OUTSIDE_URL` if the public address differs.
+- A local or private address (`localhost`, `.test`, `10.0.0.0/8` and the
+  like) is refused inside the package and never leaves the box.
+- It needs no Sentinel account. Sentinel caps how often one server or one
+  site can be checked in a day, and the tool says so when the cap is hit.
+
+Set `OPS_MCP_OUTSIDE_VIEW=false` and the tool is gone from the list.
+
+It's one check at the moment you ask, so it can't tell you the site was down
+at 3am. The answer carries a link for setting up a monitor that checks
+continuously and keeps the history. Sentinel is made by the people who make
+this package, which is the reason the tool exists and the reason this section
+spells out what it does.
+
+If you already have a Sentinel account, you don't need this tool to do more.
+Add [Sentinel's own MCP server](https://sentinel.rootstuff.io/mcp) next to
+this one and the same agent reads your monitors and incidents there and your
+logs here:
+
+```bash
+claude mcp add --transport http sentinel https://sentinel.rootstuff.io/mcp/sentinel \
+  --header "Authorization: Bearer <your Sentinel API token>"
+```
+
 ## Configuration
 
 ```bash
@@ -181,8 +223,8 @@ php artisan vendor:publish --tag=ops-mcp-config
 `config/ops-mcp.php` covers the endpoint path, the token, the allow-list,
 the rate limit, the log channel for the call log, extra log files by name,
 which queue connection and queue names to report, whether to record
-scheduler runs, whether the `security` tool is on, and any advisories you
-pin for it.
+scheduler runs, whether the `security` tool is on, any advisories you pin
+for it, and whether `outside_view` is on and which URL it checks.
 
 ## Requirements
 
